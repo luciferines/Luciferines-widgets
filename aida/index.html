@@ -54,6 +54,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; text-wrap: balance; }
 .group { display: flex; flex-direction: column; gap: 8px; }
 .label { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 500; }
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.seg4 { grid-template-columns: repeat(4, 1fr); }
 .seg button, .btn {
   font: inherit; font-size: 13px; padding: 9px 6px; border-radius: 7px; border: 1px solid var(--line);
   background: var(--bg); color: var(--fg); cursor: pointer; line-height: 1.2;
@@ -98,12 +99,14 @@ label.btn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
     </div>
 
     <div class="group">
-      <span class="label">Detailstufe (vorberechnet)</span>
-      <div class="seg" id="lods">
-        <button type="button" id="lod-50" data-src="models/aida_50k.json" aria-pressed="true">Tablet<small>50k · 432 KB</small></button>
-        <button type="button" id="lod-150" data-src="models/aida_150k.json" aria-pressed="false">Hoch<small>150k · 1,0 MB</small></button>
-        <button type="button" id="lod-full" data-src="models/aida_full.json" aria-pressed="false">Original<small>498k · 2,7 MB</small></button>
+      <div class="row"><span class="label">Detailstufe</span><span class="val" id="lodVal">Auto</span></div>
+      <div class="seg seg4" id="lods">
+        <button type="button" id="lod-auto" data-level="auto" aria-pressed="true">Auto<small>beste</small></button>
+        <button type="button" id="lod-50" data-level="0" aria-pressed="false">Tablet<small>50k · 432 KB</small></button>
+        <button type="button" id="lod-150" data-level="1" aria-pressed="false">Hoch<small>150k · 1,0 MB</small></button>
+        <button type="button" id="lod-full" data-level="2" aria-pressed="false">Original<small>498k · 2,7 MB</small></button>
       </div>
+      <p class="note" id="autoNote">Auto startet leicht und schaltet auf die nächstbessere Stufe, solange das Tablet die Ziel-Bildrate hält. Die beste Stufe merkt sich der Viewer für den nächsten Besuch.</p>
     </div>
 
     <div class="group">
@@ -155,9 +158,9 @@ label.btn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
-  "meshopt-simplifier": "https://cdn.jsdelivr.net/npm/meshoptimizer@1.2.0/meshopt_simplifier.js"
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/",
+  "meshopt-simplifier": "https://cdn.jsdelivr.net/npm/meshoptimizer@1.3.0/meshopt_simplifier.js"
 } }
 </script>
 <script type="module">
@@ -231,20 +234,29 @@ function setIndex(idx) {
   const t = idx.length / 3; $('tris').textContent = fmt(t) + ' Dreiecke'; $('sTris').textContent = fmt(t);
 }
 
-function frame() {
+function frame(moveCamera = true) {
+  mesh.position.set(0, 0, 0); mesh.updateMatrixWorld();
   const box = new THREE.Box3().setFromObject(mesh), size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
   mesh.position.sub(ctr); mesh.updateMatrixWorld();
+  $('sSize').textContent = [size.x, size.y, size.z].map(v => (v * 100).toFixed(0)).join(' × ') + ' cm';
+  if (!moveCamera) return;
   const r = size.length() / 2, d = r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.85;
   camera.position.set(d * 0.35, d * 0.45, d); camera.near = d / 100; camera.far = d * 20; camera.updateProjectionMatrix();
   controls.target.set(0, 0, 0); controls.minDistance = r * 0.2; controls.maxDistance = d * 4; controls.update();
-  $('sSize').textContent = [size.x, size.y, size.z].map(v => (v * 100).toFixed(0)).join(' × ') + ' cm';
 }
 
 function b64ToBuffer(b64) { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
 const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
-let loadToken = 0;
-async function load(src) {
-  const my = ++loadToken; $('loading').hidden = false; $('loading').textContent = 'Modell wird geladen …';
+const LEVELS = [
+  { src: 'models/aida_50k.json', name: 'Tablet' },
+  { src: 'models/aida_150k.json', name: 'Hoch' },
+  { src: 'models/aida_full.json', name: 'Original' },
+];
+let loadToken = 0, level = -1, loading = false, firstLoad = true;
+async function load(lv, quiet = false) {
+  const src = LEVELS[lv].src;
+  const my = ++loadToken; loading = true;
+  if (!quiet) { $('loading').hidden = false; $('loading').textContent = 'Modell wird geladen …'; }
   const t0 = performance.now();
   try {
     const res = await fetch(src); if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -272,10 +284,11 @@ async function load(src) {
       for (let i = 0; i < p.count; i++) { const k = basePositions[i*3] + ',' + basePositions[i*3+1] + ',' + basePositions[i*3+2]; const c = m.get(k); if (c === undefined) { m.set(k, i); canon[i] = i; } else canon[i] = c; }
       weldIndex = new Uint32Array(baseIndex.length); for (let i = 0; i < baseIndex.length; i++) weldIndex[i] = canon[baseIndex[i]]; }
     $('sVerts').textContent = fmt(p.count);
-    frame(); applySimplify();
+    frame(firstLoad); firstLoad = false; level = lv; applySimplify(); levelShown();
     $('sLoad').textContent = ((performance.now() - t0) / 1000).toFixed(2) + ' s';
-    $('loading').hidden = true;
+    $('loading').hidden = true; loading = false; settleT = performance.now();
   } catch (e) {
+    loading = false;
     $('loading').textContent = 'Laden fehlgeschlagen: ' + (e.message || e) + '. Seite neu laden.';
   }
 }
@@ -298,7 +311,31 @@ async function applySimplify() {
 $('simp').addEventListener('input', () => { clearTimeout(simpTimer); $('simpVal').textContent = $('simp').value + ' %'; simpTimer = setTimeout(applySimplify, 120); });
 
 function pick(groupId, btn) { for (const b of $(groupId).querySelectorAll('button')) b.setAttribute('aria-pressed', String(b === btn)); }
-$('lods').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; pick('lods', b); $('simp').value = 100; load(b.dataset.src); });
+// Auto quality: climb to the best level this device renders at the target frame rate
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+let autoMode = true, ceiling = LEVELS.length - 1, goodFor = 0, badFor = 0, settleT = 0;
+function levelShown() {
+  $('lodVal').textContent = autoMode ? 'Auto · ' + LEVELS[level].name : LEVELS[level].name;
+}
+$('lods').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return; pick('lods', b); $('simp').value = 100;
+  autoMode = b.dataset.level === 'auto'; goodFor = badFor = 0; ceiling = LEVELS.length - 1;
+  if (autoMode) { levelShown(); return; }
+  load(+b.dataset.level);
+});
+function autoStep(fps, dt) {
+  if (!autoMode || loading || level < 0 || +$('simp').value < 100) return;
+  if (performance.now() - settleT < 1500) return; // let shaders and normals settle after a swap
+  const goal = targetFps || 60;
+  const sharp = dpr >= maxDpr - 0.01;
+  if (fps >= goal * 0.93 && sharp) { goodFor += dt; badFor = 0; } else if (fps < goal * 0.85 && dpr <= 0.81) { badFor += dt; goodFor = 0; } else { goodFor = 0; badFor = 0; }
+  if (goodFor > 3000) {
+    store.set('aida-best-level', String(level));
+    if (level < ceiling) { goodFor = 0; load(level + 1, true); }
+  } else if (badFor > 2000 && level > 0) {
+    badFor = 0; ceiling = level - 1; store.set('aida-best-level', String(level - 1)); load(level - 1, true);
+  }
+}
 
 let targetFps = 60;
 $('targets').addEventListener('click', (e) => {
@@ -329,7 +366,8 @@ renderer.setAnimationLoop(() => {
   controls.update(); renderer.render(scene, camera); frames++;
   const now = performance.now();
   if (now - lastT >= 500) {
-    const fps = frames * 1000 / (now - lastT); frames = 0; lastT = now;
+    const dt = now - lastT, fps = frames * 1000 / dt; frames = 0; lastT = now;
+    autoStep(fps, dt);
     const el = $('fps'); el.textContent = Math.round(fps) + ' fps';
     const goal = targetFps || 60; el.className = fps >= goal * 0.9 ? 'good' : fps >= goal * 0.6 ? 'warn' : 'bad';
     if (targetFps && now - lastAdj > 1000) {
@@ -343,5 +381,5 @@ renderer.setAnimationLoop(() => {
 });
 
 resize();
-load('models/aida_50k.json');
+{ const saved = parseInt(store.get('aida-best-level'), 10); load(Number.isInteger(saved) && saved >= 0 && saved < LEVELS.length ? saved : 0); }
 </script>

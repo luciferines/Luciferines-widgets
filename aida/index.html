@@ -100,9 +100,9 @@ label.btn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
     <div class="group">
       <span class="label">Detailstufe (vorberechnet)</span>
       <div class="seg" id="lods">
-        <button type="button" id="lod-50" data-src="models/aida_50k.glb" aria-pressed="true">Tablet<small>50k · 432 KB</small></button>
-        <button type="button" id="lod-150" data-src="models/aida_150k.glb" aria-pressed="false">Hoch<small>150k · 1,0 MB</small></button>
-        <button type="button" id="lod-full" data-src="models/aida_full.glb" aria-pressed="false">Original<small>498k · 2,7 MB</small></button>
+        <button type="button" id="lod-50" data-src="models/aida_50k.json" aria-pressed="true">Tablet<small>50k · 432 KB</small></button>
+        <button type="button" id="lod-150" data-src="models/aida_150k.json" aria-pressed="false">Hoch<small>150k · 1,0 MB</small></button>
+        <button type="button" id="lod-full" data-src="models/aida_full.json" aria-pressed="false">Original<small>498k · 2,7 MB</small></button>
       </div>
     </div>
 
@@ -240,13 +240,18 @@ function frame() {
   $('sSize').textContent = [size.x, size.y, size.z].map(v => (v * 100).toFixed(0)).join(' × ') + ' cm';
 }
 
+function b64ToBuffer(b64) { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
 const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
 let loadToken = 0;
 async function load(src) {
   const my = ++loadToken; $('loading').hidden = false; $('loading').textContent = 'Modell wird geladen …';
   const t0 = performance.now();
   try {
-    const gltf = await loader.loadAsync(src);
+    const res = await fetch(src); if (!res.ok) throw new Error('HTTP ' + res.status);
+    const buf = src.endsWith('.json')
+      ? b64ToBuffer((await res.json()).data)
+      : await res.arrayBuffer();
+    const gltf = await loader.parseAsync(buf, '');
     if (my !== loadToken) return;
     let found = null; gltf.scene.traverse(o => { if (o.isMesh && !found) found = o; });
     if (mesh) { scene.remove(mesh); mesh.geometry.dispose(); }
@@ -338,5 +343,5 @@ renderer.setAnimationLoop(() => {
 });
 
 resize();
-load('models/aida_50k.glb');
+load('models/aida_50k.json');
 </script>
